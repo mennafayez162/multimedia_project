@@ -19,6 +19,13 @@ OPERATIONS = {
     "Quantization": quantize_image,
 }
 
+SESSIONS = [
+    ("SESSION 4  -  DIGITAL IMAGES", ["Color → Grayscale", "Grayscale → Binary (threshold)", "Resize", "Rotate"]),
+    ("SESSION 5  -  HISTOGRAM", ["Histogram"]),
+    ("SESSION 6  -  COLOR MODELS", ["RGB → CMY", "RGB → CMYK"]),
+    ("SESSION 7  -  QUANTIZATION", ["Quantization"]),
+]
+
 BG = "#0e1117"
 HEADER = "#151a24"
 CARD = "#1a2030"
@@ -69,7 +76,7 @@ class ChoiceList(tk.Frame):
         self.horizontal = horizontal
         self.labels = {}
         for text, value in items:
-            label = tk.Label(self, text=text, anchor="w", font=(FONT, 10), padx=10, pady=5,
+            label = tk.Label(self, text=text, anchor="w", font=(FONT, 10), padx=10, pady=4,
                              cursor="hand2")
             if horizontal:
                 label.pack(side="left", padx=(0, 6))
@@ -129,7 +136,8 @@ class ImagePanel(tk.Frame):
 
         self.canvas = tk.Canvas(inner, bg=FIELD, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        self.canvas.bind("<Configure>", lambda e: self.redraw())
+        self.job = None
+        self.canvas.bind("<Configure>", self.on_resize)
 
         self.image = None
         self.photo = None
@@ -142,6 +150,11 @@ class ImagePanel(tk.Frame):
             self.image.thumbnail((1800, 1800))
         self.redraw()
 
+    def on_resize(self, event):
+        if self.job:
+            self.after_cancel(self.job)
+        self.job = self.after(40, self.redraw)
+
     def redraw(self):
         self.canvas.delete("all")
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
@@ -152,7 +165,7 @@ class ImagePanel(tk.Frame):
         w, h = self.image.size
         scale = min((width - 8) / w, (height - 8) / h)
         size = (max(1, int(w * scale)), max(1, int(h * scale)))
-        self.photo = ImageTk.PhotoImage(self.image.resize(size, Image.Resampling.LANCZOS))
+        self.photo = ImageTk.PhotoImage(self.image.resize(size, Image.Resampling.BILINEAR))
         self.canvas.create_image(width // 2, height // 2, image=self.photo)
 
 
@@ -161,8 +174,10 @@ class App(tk.Tk):
         super().__init__()
         self.title("Multimedia Image Lab")
         self.configure(bg=BG)
-        self.geometry("1280x800")
-        self.minsize(1100, 720)
+        width = min(1280, self.winfo_screenwidth() - 100)
+        height = min(880, self.winfo_screenheight() - 120)
+        self.geometry(f"{width}x{height}")
+        self.minsize(900, 560)
 
         self.original = None
         self.result = None
@@ -195,31 +210,49 @@ class App(tk.Tk):
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
-        side = tk.Frame(body, bg=BG, width=310)
-        side.grid(row=0, column=0, sticky="ns", padx=(16, 8), pady=16)
-        side.pack_propagate(False)
+        self.side = tk.Frame(body, bg=BG, width=310)
+        self.side.grid(row=0, column=0, sticky="ns", padx=(16, 8), pady=16)
+        self.side.pack_propagate(False)
 
-        buttons = tk.Frame(side, bg=BG)
-        buttons.pack(side="bottom", fill="x", pady=(10, 0))
-        FlatButton(buttons, "Convert   ▶", self.convert).pack(fill="x", pady=(0, 8))
-        self.save_button = FlatButton(buttons, "Save Result", self.save_result, primary=False)
+        bottom = tk.Frame(self.side, bg=BG)
+        bottom.pack(side="bottom", fill="x")
+
+        self.options_card, self.options_body = make_card(bottom, "Options")
+        self.build_options()
+
+        self.buttons = tk.Frame(bottom, bg=BG)
+        self.buttons.pack(fill="x", pady=(10, 0))
+        FlatButton(self.buttons, "Convert   ▶", self.convert).pack(fill="x", pady=(0, 8))
+        self.save_button = FlatButton(self.buttons, "Save Result", self.save_result, primary=False)
         self.save_button.pack(fill="x")
         self.save_button.set_enabled(False)
 
-        card, content = make_card(side, "Image")
+        area = tk.Frame(self.side, bg=BG)
+        area.pack(side="top", fill="both", expand=True, pady=(0, 10))
+        self.scroll_canvas = tk.Canvas(area, bg=BG, width=1, highlightthickness=0, yscrollincrement=20)
+        self.scrollbar = tk.Scrollbar(area, orient="vertical", command=self.scroll_canvas.yview)
+        self.scroll_canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.scroll_canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(self.scroll_canvas, bg=BG)
+        self.inner_window = self.scroll_canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", self.update_scroll)
+        self.scroll_canvas.bind("<Configure>", self.update_scroll)
+        self.bind_all("<MouseWheel>", self.on_wheel)
+
+        card, content = make_card(inner, "Image")
         card.pack(fill="x", pady=(0, 10))
         FlatButton(content, "Upload Image", self.upload_image, primary=False).pack(fill="x")
         self.file_label = tk.Label(content, text="No image loaded", font=(FONT, 9), fg=MUTED,
                                    bg=CARD, anchor="w", wraplength=250)
         self.file_label.pack(fill="x", pady=(8, 0))
 
-        self.conversion_card, content = make_card(side, "Conversion")
-        self.conversion_card.pack(fill="x", pady=(0, 10))
-        items = [(name, name) for name in OPERATIONS]
-        ChoiceList(content, items, self.op_var, self.on_operation_change).pack(fill="x")
-
-        self.options_card, self.options_body = make_card(side, "Options")
-        self.build_options()
+        self.conversion_card, content = make_card(inner, "Conversion")
+        self.conversion_card.pack(fill="x")
+        for index, (title, names) in enumerate(SESSIONS):
+            tk.Label(content, text=title, font=(FONT, 8, "bold"), fg=ACCENT, bg=CARD,
+                     anchor="w").pack(fill="x", pady=(0 if index == 0 else 8, 2))
+            items = [(name, name) for name in names]
+            ChoiceList(content, items, self.op_var, self.on_operation_change).pack(fill="x")
 
         main = tk.Frame(body, bg=BG)
         main.grid(row=0, column=1, sticky="nsew", padx=(8, 16), pady=16)
@@ -230,6 +263,25 @@ class App(tk.Tk):
         self.result_panel = ImagePanel(main, "Result", "The result appears here")
         self.original_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         self.result_panel.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+
+    def update_scroll(self, event=None):
+        canvas = self.scroll_canvas
+        canvas.itemconfigure(self.inner_window, width=canvas.winfo_width())
+        bbox = canvas.bbox("all")
+        canvas.configure(scrollregion=bbox)
+        if bbox[3] > canvas.winfo_height():
+            if not self.scrollbar.winfo_ismapped():
+                self.scrollbar.pack(side="right", fill="y")
+        elif self.scrollbar.winfo_ismapped():
+            self.scrollbar.pack_forget()
+            canvas.yview_moveto(0)
+
+    def on_wheel(self, event):
+        widget = self.winfo_containing(event.x_root, event.y_root)
+        while widget is not None and widget is not self.side:
+            widget = widget.master
+        if widget is self.side and self.scrollbar.winfo_ismapped():
+            self.scroll_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
     def build_options(self):
         self.threshold_frame = tk.Frame(self.options_body, bg=CARD)
@@ -289,7 +341,7 @@ class App(tk.Tk):
         if frame is None:
             self.options_card.pack_forget()
         else:
-            self.options_card.pack(fill="x", after=self.conversion_card)
+            self.options_card.pack(fill="x", before=self.buttons)
             frame.pack(fill="x")
 
     def upload_image(self):
