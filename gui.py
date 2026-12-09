@@ -5,7 +5,7 @@ from PIL import Image, ImageOps, ImageTk
 
 from session4 import to_grayscale, to_binary, resize_image, rotate_image
 from session5 import histogram_image
-from session6 import to_cmy, to_cmyk, cmyk_preview
+from session6 import to_cmy, to_cmyk, cmyk_stages
 from session7 import quantize_image
 
 OPERATIONS = {
@@ -181,6 +181,8 @@ class App(tk.Tk):
 
         self.original = None
         self.result = None
+        self.stages = None
+        self.stage_index = 0
 
         self.op_var = tk.StringVar(value=list(OPERATIONS)[0])
         self.threshold_var = tk.IntVar(value=127)
@@ -230,8 +232,6 @@ class App(tk.Tk):
         area = tk.Frame(self.side, bg=BG)
         area.pack(side="top", fill="both", expand=True, pady=(0, 10))
         self.scroll_canvas = tk.Canvas(area, bg=BG, width=1, highlightthickness=0, yscrollincrement=20)
-        self.scrollbar = tk.Scrollbar(area, orient="vertical", command=self.scroll_canvas.yview)
-        self.scroll_canvas.configure(yscrollcommand=self.scrollbar.set)
         self.scroll_canvas.pack(side="left", fill="both", expand=True)
         inner = tk.Frame(self.scroll_canvas, bg=BG)
         self.inner_window = self.scroll_canvas.create_window((0, 0), window=inner, anchor="nw")
@@ -269,19 +269,16 @@ class App(tk.Tk):
         canvas.itemconfigure(self.inner_window, width=canvas.winfo_width())
         bbox = canvas.bbox("all")
         canvas.configure(scrollregion=bbox)
-        if bbox[3] > canvas.winfo_height():
-            if not self.scrollbar.winfo_ismapped():
-                self.scrollbar.pack(side="right", fill="y")
-        elif self.scrollbar.winfo_ismapped():
-            self.scrollbar.pack_forget()
+        if bbox[3] <= canvas.winfo_height():
             canvas.yview_moveto(0)
 
     def on_wheel(self, event):
         widget = self.winfo_containing(event.x_root, event.y_root)
         while widget is not None and widget is not self.side:
             widget = widget.master
-        if widget is self.side and self.scrollbar.winfo_ismapped():
-            self.scroll_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        canvas = self.scroll_canvas
+        if widget is self.side and canvas.bbox("all")[3] > canvas.winfo_height():
+            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
     def build_options(self):
         self.threshold_frame = tk.Frame(self.options_body, bg=CARD)
@@ -320,6 +317,22 @@ class App(tk.Tk):
         bits = [(str(n), str(n)) for n in (1, 2, 3, 4, 5)]
         ChoiceList(self.bits_frame, bits, self.bits_var, horizontal=True).pack(anchor="w")
 
+        self.stage_frame = tk.Frame(self.options_body, bg=CARD)
+        self.stage_title = tk.Label(self.stage_frame, text="Stages", font=(FONT, 10, "bold"),
+                                    fg=ACCENT, bg=CARD, anchor="w")
+        self.stage_title.pack(fill="x")
+        self.stage_text = tk.Label(self.stage_frame, text="", font=(FONT, 9), fg=TEXT, bg=CARD,
+                                   anchor="w", justify="left", wraplength=250)
+        self.stage_text.pack(fill="x", pady=(2, 8))
+        row = tk.Frame(self.stage_frame, bg=CARD)
+        row.pack(fill="x")
+        row.columnconfigure((0, 1), weight=1, uniform="stage")
+        self.prev_button = FlatButton(row, "◀  Previous", lambda: self.change_stage(-1), primary=False)
+        self.next_button = FlatButton(row, "Next  ▶", lambda: self.change_stage(1))
+        self.prev_button.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.next_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self.refresh_stage_controls()
+
     def build_status(self):
         bar = tk.Frame(self, bg=HEADER)
         bar.grid(row=2, column=0, sticky="ew")
@@ -333,11 +346,13 @@ class App(tk.Tk):
         self.status.configure(text=text)
 
     def on_operation_change(self):
-        for frame in (self.threshold_frame, self.size_frame, self.angle_frame, self.bits_frame):
+        for frame in (self.threshold_frame, self.size_frame, self.angle_frame, self.bits_frame,
+                      self.stage_frame):
             frame.pack_forget()
         func = OPERATIONS[self.op_var.get()]
         frame = {to_binary: self.threshold_frame, resize_image: self.size_frame,
-                 rotate_image: self.angle_frame, quantize_image: self.bits_frame}.get(func)
+                 rotate_image: self.angle_frame, quantize_image: self.bits_frame,
+                 to_cmyk: self.stage_frame}.get(func)
         if frame is None:
             self.options_card.pack_forget()
         else:
@@ -357,6 +372,8 @@ class App(tk.Tk):
             return
         self.original = img
         self.result = None
+        self.stages = None
+        self.refresh_stage_controls()
         self.original_panel.show(img)
         self.original_panel.info_label.configure(text=f"{img.width} × {img.height} px")
         self.result_panel.show(None)
@@ -395,14 +412,43 @@ class App(tk.Tk):
             self.set_status(str(error), error=True)
             return
         self.result = result
+        self.stages = None
+        self.result_panel.title_label.configure(text=f"Result: {name}")
         if result.mode == "CMYK":
-            self.result_panel.show(cmyk_preview(result))
+            self.stages = cmyk_stages(self.original, result)
+            self.stage_index = 0
+            self.show_stage()
         else:
             self.result_panel.show(result)
-        self.result_panel.title_label.configure(text=f"Result: {name}")
-        self.result_panel.info_label.configure(text=f"{result.width} × {result.height} px")
+            self.result_panel.info_label.configure(text=f"{result.width} × {result.height} px")
+            self.refresh_stage_controls()
         self.save_button.set_enabled(True)
         self.set_status(f"Done: {name}")
+
+    def show_stage(self):
+        image = self.stages[self.stage_index][1]
+        self.result_panel.show(image)
+        self.result_panel.info_label.configure(
+            text=f"Stage {self.stage_index + 1} / {len(self.stages)}")
+        self.refresh_stage_controls()
+
+    def refresh_stage_controls(self):
+        if self.stages is None:
+            self.stage_title.configure(text="Stages")
+            self.stage_text.configure(text="Press Convert, then use Next to go through the stages.")
+            self.prev_button.set_enabled(False)
+            self.next_button.set_enabled(False)
+            return
+        self.stage_title.configure(text=f"Stage {self.stage_index + 1} of {len(self.stages)}")
+        self.stage_text.configure(text=self.stages[self.stage_index][0])
+        self.prev_button.set_enabled(self.stage_index > 0)
+        self.next_button.set_enabled(self.stage_index < len(self.stages) - 1)
+
+    def change_stage(self, step):
+        if self.stages is None:
+            return
+        self.stage_index = min(max(self.stage_index + step, 0), len(self.stages) - 1)
+        self.show_stage()
 
     def save_result(self):
         if self.result is None:

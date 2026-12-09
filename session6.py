@@ -1,5 +1,5 @@
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageOps
 
 
 def to_cmy(img):
@@ -29,27 +29,20 @@ def to_cmyk(img):
     return Image.merge("CMYK", bands)
 
 
-def cmyk_preview(cmyk_img, cell=320):
-    sheet = Image.new("RGB", (cell * 3, cell * 2 + 40), "white")
-    draw = ImageDraw.Draw(sheet)
-    names = ("Cyan (C)", "Magenta (M)", "Yellow (Y)", "Black (K)")
+def cmyk_display(cmyk_img):
+    c, m, y, k = [np.array(band, dtype=np.float32) for band in cmyk_img.split()]
+    alpha = (k / 255.0)[..., None]
+    rgb = np.stack([c, m, y], axis=-1)
+    shown = rgb * alpha + 255.0 * (1.0 - alpha)
+    return Image.fromarray(np.round(shown).astype(np.uint8))
 
-    for i, (name, band) in enumerate(zip(names, cmyk_img.split())):
-        ink = ImageOps.invert(band)
-        ink.thumbnail((cell - 10, cell - 30))
-        x = (i % 3) * cell + 5
-        y = (i // 3) * (cell + 20) + 22
-        draw.text((x, y - 16), name, fill="black")
-        sheet.paste(ink.convert("RGB"), (x, y))
 
-    small = cmyk_img.copy()
-    small.thumbnail((cell * 2 - 10, cell - 30))
-    c, m, y, k = [np.array(band, dtype=np.float32) / 255.0 for band in small.split()]
-    rgb = np.stack([255.0 * (1.0 - ch) * (1.0 - k) for ch in (c, m, y)], axis=-1)
-    final = Image.fromarray(np.round(rgb).astype(np.uint8))
-
-    x = cell + 5
-    y = cell + 20 + 22
-    draw.text((x, y - 16), "Final result (RGB rebuilt from CMYK)", fill="black")
-    sheet.paste(final, (x, y))
-    return sheet
+def cmyk_stages(img, cmyk_img):
+    k = ImageOps.invert(cmyk_img.split()[3]).convert("RGB")
+    return [
+        ("Original image (RGB)", img.convert("RGB")),
+        ("CMY:  C = 1 - R,  M = 1 - G,  Y = 1 - B", to_cmy(img)),
+        ("K (Black) = 1 - max(R, G, B)   (darker = more ink)", k),
+        ("CMYK:  C = (1 - R - K) / (1 - K), same for M and Y   "
+         "(C, M, Y shown as colors, K as transparency)", cmyk_display(cmyk_img)),
+    ]
