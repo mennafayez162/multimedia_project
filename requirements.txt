@@ -1,2 +1,5 @@
-pillow>=9.1
+opencv-python
 numpy
+matplotlib
+pillow
+scikit-image

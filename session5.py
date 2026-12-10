@@ -1,33 +1,37 @@
+import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+import matplotlib.pyplot as plt
 
 
-def channel_counts(img, channel):
-    pixels = np.array(img.convert("RGB"))[..., channel]
-    return np.bincount(pixels.ravel(), minlength=256)
+def show_histogram(image_path, show_plot=True):
+    data = np.fromfile(image_path, dtype=np.uint8)
+    bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
 
+    if bgr is None:
+        print("Error: image not found! Check the path.")
+        return None
 
-def histogram_image(img):
-    names = ("Red", "Green", "Blue")
-    colors = ((210, 50, 50), (40, 160, 70), (50, 90, 220))
-    left, panel, height = 30, 190, 140
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    hists = []
 
-    canvas = Image.new("RGB", (left + 256 * 3 + 20, panel * 3 + 10), "white")
-    draw = ImageDraw.Draw(canvas)
+    for i in range(3):
+        h = cv2.calcHist([rgb], [i], None, [256], [0, 256])
+        hists.append(h)
 
-    for channel in range(3):
-        counts = channel_counts(img, channel)
-        top = channel * panel
-        bottom = top + 30 + height
+    if show_plot:
+        plt.figure()
+        channels = [
+            (rgb[:, :, 0].ravel(), "red", "Red (R)"),
+            (rgb[:, :, 1].ravel(), "green", "Green (G)"),
+            (rgb[:, :, 2].ravel(), "blue", "Blue (B)"),
+        ]
+        for pixels, color, label in channels:
+            plt.hist(pixels, bins=256, range=(0, 256), color=color, alpha=0.5, label=label)
 
-        draw.text((left, top + 8), names[channel] + " channel", fill="black")
-        for level, count in enumerate(counts):
-            h = int(count / counts.max() * height)
-            x = left + level * 3
-            draw.rectangle([x, bottom - h, x + 2, bottom], fill=colors[channel])
+        plt.title("RGB Histogram (plt.hist)")
+        plt.xlabel("Pixel Intensity")
+        plt.ylabel("Frequency")
+        plt.legend()
+        plt.show()
 
-        draw.line([left, bottom, left + 768, bottom], fill="black", width=2)
-        draw.text((left, bottom + 6), "0", fill="black")
-        draw.text((left + 374, bottom + 6), "128", fill="black")
-        draw.text((left + 751, bottom + 6), "255", fill="black")
-    return canvas
+    return hists

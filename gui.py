@@ -1,475 +1,708 @@
+import os
 import tkinter as tk
 from tkinter import filedialog, messagebox
+from PIL import Image, ImageTk
+import cv2
+import numpy as np
 
-from PIL import Image, ImageOps, ImageTk
-
-from session4 import to_grayscale, to_binary, resize_image, rotate_image
-from session5 import histogram_image
-from session6 import to_cmy, to_cmyk, cmyk_stages
-from session7 import quantize_image
-
-OPERATIONS = {
-    "Color → Grayscale": to_grayscale,
-    "Grayscale → Binary (threshold)": to_binary,
-    "Resize": resize_image,
-    "Rotate": rotate_image,
-    "Histogram": histogram_image,
-    "RGB → CMY": to_cmy,
-    "RGB → CMYK": to_cmyk,
-    "Quantization": quantize_image,
-}
-
-SESSIONS = [
-    ("SESSION 4  -  DIGITAL IMAGES", ["Color → Grayscale", "Grayscale → Binary (threshold)", "Resize", "Rotate"]),
-    ("SESSION 5  -  HISTOGRAM", ["Histogram"]),
-    ("SESSION 6  -  COLOR MODELS", ["RGB → CMY", "RGB → CMYK"]),
-    ("SESSION 7  -  QUANTIZATION", ["Quantization"]),
-]
-
-BG = "#0e1117"
-HEADER = "#151a24"
-CARD = "#1a2030"
-HOVER = "#232b3f"
-BORDER = "#2a3247"
-FIELD = "#10141d"
-TEXT = "#e6e9f2"
-MUTED = "#8a93aa"
-ACCENT = "#5b8cff"
-ACCENT_HI = "#7aa2ff"
-OK = "#3ecf8e"
-ERR = "#ff6b6b"
-FONT = "Segoe UI"
+import session4
+import session5
+import session6
+import session7
 
 
-class FlatButton(tk.Label):
-    def __init__(self, master, text, command, primary=True):
-        super().__init__(master, text=text, font=(FONT, 11, "bold"), padx=16, pady=10)
-        self.command = command
-        self.primary = primary
-        self.enabled = True
-        self.paint(False)
-        self.bind("<Enter>", lambda e: self.paint(True))
-        self.bind("<Leave>", lambda e: self.paint(False))
-        self.bind("<Button-1>", self.click)
+class ImageProcessingGUI:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Multimedia & Image Processing Studio")
+        self.root.geometry("1480x840")
+        self.root.minsize(1200, 720)
+        self.root.configure(bg="#0b1120")
 
-    def paint(self, hover):
-        if not self.enabled:
-            self.configure(bg=CARD, fg=MUTED, cursor="arrow")
-        elif self.primary:
-            self.configure(bg=ACCENT_HI if hover else ACCENT, fg="white", cursor="hand2")
-        else:
-            self.configure(bg=BORDER if hover else HOVER, fg=TEXT, cursor="hand2")
+        self.image_path = None
+        self.original_rgb = None
+        self.original_bgr = None
+        self.last_result_arr = None
+        self.last_result_title = "Processed Result"
+        self.current_op = None
+        self.op_buttons = {}
+        self.param_vars = {}
 
-    def click(self, event):
-        if self.enabled:
-            self.command()
+        self._build_layout()
 
-    def set_enabled(self, enabled):
-        self.enabled = enabled
-        self.paint(False)
+    def _build_layout(self):
+        # Top Header Bar
+        top_bar = tk.Frame(self.root, bg="#111827", padx=16, pady=10)
+        top_bar.pack(fill=tk.X)
 
+        brand_box = tk.Frame(top_bar, bg="#111827")
+        brand_box.pack(side=tk.LEFT)
 
-class ChoiceList(tk.Frame):
-    def __init__(self, master, items, variable, command=None, horizontal=False):
-        super().__init__(master, bg=CARD)
-        self.variable = variable
-        self.horizontal = horizontal
-        self.labels = {}
-        for text, value in items:
-            label = tk.Label(self, text=text, anchor="w", font=(FONT, 10), padx=10, pady=4,
-                             cursor="hand2")
-            if horizontal:
-                label.pack(side="left", padx=(0, 6))
+        tk.Label(
+            brand_box,
+            text="DIP Studio",
+            bg="#111827",
+            fg="#38bdf8",
+            font=("Segoe UI", 13, "bold"),
+        ).pack(anchor="w")
+
+        tk.Label(
+            brand_box,
+            text="Digital Image Processing Workbench",
+            bg="#111827",
+            fg="#64748b",
+            font=("Segoe UI", 8),
+        ).pack(anchor="w")
+
+        actions_box = tk.Frame(top_bar, bg="#111827")
+        actions_box.pack(side=tk.LEFT, padx=(24, 0))
+
+        tk.Button(
+            actions_box,
+            text="Upload Image",
+            command=self.upload_image,
+            bg="#2563eb",
+            fg="#ffffff",
+            activebackground="#1d4ed8",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT,
+            padx=14,
+            pady=7,
+            cursor="hand2",
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        self.download_btn = tk.Button(
+            actions_box,
+            text="Download",
+            command=self.download_result,
+            bg="#0284c7",
+            fg="#ffffff",
+            activebackground="#0369a1",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief=tk.FLAT,
+            padx=14,
+            pady=7,
+            cursor="hand2",
+            state=tk.DISABLED,
+        )
+        self.download_btn.pack(side=tk.LEFT)
+
+        self.path_label = tk.Label(
+            top_bar,
+            text="No image loaded",
+            bg="#111827",
+            fg="#94a3b8",
+            font=("Segoe UI", 9),
+            padx=14,
+        )
+        self.path_label.pack(side=tk.LEFT, fill=tk.X, expand=True, anchor="w")
+
+        self.dims_label = tk.Label(
+            top_bar,
+            text="Resolution: --",
+            bg="#1e293b",
+            fg="#38bdf8",
+            font=("Segoe UI", 9, "bold"),
+            padx=12,
+            pady=5,
+        )
+        self.dims_label.pack(side=tk.RIGHT)
+
+        # Main 3-Column Workspace
+        main_frame = tk.Frame(self.root, bg="#0b1120")
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(10, 6))
+
+        # Left Sidebar: Sessions & Operations
+        sidebar_container = tk.Frame(main_frame, bg="#111827", width=260)
+        sidebar_container.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        sidebar_container.pack_propagate(False)
+
+        tk.Label(
+            sidebar_container,
+            text="OPERATIONS",
+            bg="#111827",
+            fg="#64748b",
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+            padx=14,
+            pady=10,
+        ).pack(fill=tk.X)
+
+        canvas_nav = tk.Canvas(sidebar_container, bg="#111827", highlightthickness=0)
+        scrollbar_nav = tk.Scrollbar(sidebar_container, orient=tk.VERTICAL, command=canvas_nav.yview)
+        self.nav_frame = tk.Frame(canvas_nav, bg="#111827")
+
+        self.nav_frame.bind(
+            "<Configure>",
+            lambda e: canvas_nav.configure(scrollregion=canvas_nav.bbox("all")),
+        )
+        canvas_nav.create_window((0, 0), window=self.nav_frame, anchor="nw", width=242)
+        canvas_nav.configure(yscrollcommand=scrollbar_nav.set)
+
+        canvas_nav.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar_nav.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._populate_sections()
+
+        # Center Canvas: Side-by-Side Comparison Card
+        display_card = tk.Frame(main_frame, bg="#111827", padx=14, pady=12)
+        display_card.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
+
+        preview_header = tk.Frame(display_card, bg="#111827")
+        preview_header.pack(fill=tk.X, pady=(0, 8))
+
+        tk.Label(
+            preview_header,
+            text="Side-by-Side Comparison",
+            bg="#111827",
+            fg="#f8fafc",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side=tk.LEFT)
+
+        self.output_meta_label = tk.Label(
+            preview_header,
+            text="",
+            bg="#111827",
+            fg="#94a3b8",
+            font=("Segoe UI", 9),
+        )
+        self.output_meta_label.pack(side=tk.RIGHT)
+
+        comparison_grid = tk.Frame(display_card, bg="#111827")
+        comparison_grid.pack(fill=tk.BOTH, expand=True)
+        comparison_grid.columnconfigure(0, weight=1, uniform="preview")
+        comparison_grid.columnconfigure(1, weight=1, uniform="preview")
+        comparison_grid.rowconfigure(0, weight=1)
+
+        # Left Pane: Original Image
+        orig_box = tk.Frame(comparison_grid, bg="#090d16", padx=8, pady=8)
+        orig_box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+
+        self.orig_title_label = tk.Label(
+            orig_box,
+            text="Original Image",
+            bg="#090d16",
+            fg="#38bdf8",
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+        )
+        self.orig_title_label.pack(fill=tk.X, pady=(0, 6))
+
+        self.orig_preview_label = tk.Label(
+            orig_box,
+            text="Upload an image to view original.",
+            bg="#060911",
+            fg="#64748b",
+            font=("Segoe UI", 9),
+        )
+        self.orig_preview_label.pack(fill=tk.BOTH, expand=True)
+
+        # Right Pane: Processed Result
+        res_box = tk.Frame(comparison_grid, bg="#090d16", padx=8, pady=8)
+        res_box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        self.result_title = tk.Label(
+            res_box,
+            text="Processed Result",
+            bg="#090d16",
+            fg="#4ade80",
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+        )
+        self.result_title.pack(fill=tk.X, pady=(0, 6))
+
+        self.image_preview_label = tk.Label(
+            res_box,
+            text="Choose an operation and click Convert.",
+            bg="#060911",
+            fg="#64748b",
+            font=("Segoe UI", 9),
+        )
+        self.image_preview_label.pack(fill=tk.BOTH, expand=True)
+
+        # Right Sidebar: Controls & Convert Button
+        controls_panel = tk.Frame(main_frame, bg="#111827", width=305, padx=14, pady=12)
+        controls_panel.pack(side=tk.RIGHT, fill=tk.Y)
+        controls_panel.pack_propagate(False)
+
+        tk.Label(
+            controls_panel,
+            text="PARAMETERS",
+            bg="#111827",
+            fg="#64748b",
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X)
+
+        self.selected_op_banner = tk.Label(
+            controls_panel,
+            text="No operation selected",
+            bg="#1e293b",
+            fg="#38bdf8",
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+            padx=10,
+            pady=8,
+        )
+        self.selected_op_banner.pack(fill=tk.X, pady=(6, 10))
+
+        self.controls_body = tk.Frame(controls_panel, bg="#111827")
+        self.controls_body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            self.controls_body,
+            text="Select an operation from the left sidebar to customize its values.",
+            bg="#111827",
+            fg="#94a3b8",
+            font=("Segoe UI", 9),
+            wraplength=270,
+            justify="left",
+        ).pack(anchor="w", pady=4)
+
+        self.convert_btn = tk.Button(
+            controls_panel,
+            text="Convert",
+            command=self.apply_conversion,
+            bg="#16a34a",
+            fg="#ffffff",
+            activebackground="#15803d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 10, "bold"),
+            relief=tk.FLAT,
+            padx=14,
+            pady=9,
+            cursor="hand2",
+            state=tk.DISABLED,
+        )
+        self.convert_btn.pack(fill=tk.X, pady=(12, 0))
+
+        # Bottom Status Bar
+        status_bar = tk.Frame(self.root, bg="#0f172a", padx=14, pady=5)
+        status_bar.pack(fill=tk.X, side=tk.BOTTOM)
+
+        self.status_label = tk.Label(
+            status_bar,
+            text="Ready",
+            bg="#0f172a",
+            fg="#94a3b8",
+            font=("Segoe UI", 8),
+            anchor="w",
+        )
+        self.status_label.pack(side=tk.LEFT)
+
+    def _set_status(self, text):
+        self.status_label.config(text=text)
+
+    def _add_section_header(self, title):
+        tk.Label(
+            self.nav_frame,
+            text=title,
+            bg="#111827",
+            fg="#38bdf8",
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+            padx=12,
+            pady=6,
+        ).pack(fill=tk.X, pady=(8, 2))
+
+    def _add_op_button(self, text, op_key):
+        btn = tk.Button(
+            self.nav_frame,
+            text=f"  {text}",
+            command=lambda k=op_key: self.select_operation(k),
+            bg="#1e293b",
+            fg="#e2e8f0",
+            activebackground="#2563eb",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9),
+            anchor="w",
+            relief=tk.FLAT,
+            padx=12,
+            pady=7,
+            cursor="hand2",
+        )
+        btn.pack(fill=tk.X, padx=10, pady=2)
+        self.op_buttons[op_key] = (btn, text)
+
+    def _highlight_op_button(self, active_key):
+        for key, (btn, _) in self.op_buttons.items():
+            if key == active_key:
+                btn.config(bg="#2563eb", fg="#ffffff", font=("Segoe UI", 9, "bold"))
             else:
-                label.pack(fill="x")
-            label.bind("<Button-1>", lambda e, v=value: self.select(v, command))
-            label.bind("<Enter>", lambda e, v=value: self.paint(v, True))
-            label.bind("<Leave>", lambda e, v=value: self.paint(v, False))
-            self.labels[value] = label
-        variable.trace_add("write", lambda *args: self.refresh())
-        self.refresh()
+                btn.config(bg="#1e293b", fg="#e2e8f0", font=("Segoe UI", 9))
 
-    def select(self, value, command):
-        self.variable.set(value)
-        if command:
-            command()
+    def _populate_sections(self):
+        self._add_section_header("SESSION 4 • DIGITAL IMAGES")
+        self._add_op_button("Color → Grayscale", "grayscale")
+        self._add_op_button("Grayscale → Binary", "binary")
+        self._add_op_button("Resize", "resize")
+        self._add_op_button("Rotate", "rotate")
+        self._add_op_button("Cropping", "crop")
 
-    def paint(self, value, hover):
-        selected = self.variable.get() == value
-        label = self.labels[value]
-        if self.horizontal:
-            bg = ACCENT if selected else (BORDER if hover else HOVER)
-            label.configure(bg=bg, fg="white" if selected else TEXT)
-        else:
-            bg = HOVER if (selected or hover) else CARD
-            label.configure(bg=bg, fg=TEXT if selected else MUTED,
-                            font=(FONT, 10, "bold" if selected else "normal"))
+        self._add_section_header("SESSION 5 • HISTOGRAM")
+        self._add_op_button("RGB Histogram", "histogram")
 
-    def refresh(self):
-        for value in self.labels:
-            self.paint(value, False)
+        self._add_section_header("SESSION 6 • COLOR MODELS")
+        self._add_op_button("RGB → CMY", "rgb_to_cmy")
+        self._add_op_button("RGB → CMYK", "rgb_to_cmyk")
+        self._add_op_button("BGR → HSV", "bgr_to_hsv")
 
-
-def make_card(parent, title):
-    outer = tk.Frame(parent, bg=BORDER, padx=1, pady=1)
-    inner = tk.Frame(outer, bg=CARD)
-    inner.pack(fill="both", expand=True)
-    tk.Label(inner, text=title, font=(FONT, 10, "bold"), fg=TEXT, bg=CARD).pack(
-        anchor="w", padx=14, pady=(12, 6))
-    body = tk.Frame(inner, bg=CARD)
-    body.pack(fill="x", padx=14, pady=(0, 12))
-    return outer, body
-
-
-class ImagePanel(tk.Frame):
-    def __init__(self, master, title, empty_text):
-        super().__init__(master, bg=BORDER, padx=1, pady=1)
-        inner = tk.Frame(self, bg=CARD)
-        inner.pack(fill="both", expand=True)
-
-        head = tk.Frame(inner, bg=CARD)
-        head.pack(fill="x", padx=14, pady=(12, 8))
-        self.title_label = tk.Label(head, text=title, font=(FONT, 10, "bold"), fg=TEXT, bg=CARD)
-        self.title_label.pack(side="left")
-        self.info_label = tk.Label(head, text="", font=(FONT, 9), fg=MUTED, bg=CARD)
-        self.info_label.pack(side="right")
-
-        self.canvas = tk.Canvas(inner, bg=FIELD, highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        self.job = None
-        self.canvas.bind("<Configure>", self.on_resize)
-
-        self.image = None
-        self.photo = None
-        self.empty_text = empty_text
-
-    def show(self, img):
-        self.image = None
-        if img is not None:
-            self.image = img.convert("RGB")
-            self.image.thumbnail((1800, 1800))
-        self.redraw()
-
-    def on_resize(self, event):
-        if self.job:
-            self.after_cancel(self.job)
-        self.job = self.after(40, self.redraw)
-
-    def redraw(self):
-        self.canvas.delete("all")
-        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
-        if self.image is None:
-            self.canvas.create_text(width // 2, height // 2, text=self.empty_text,
-                                    fill=MUTED, font=(FONT, 11))
-            return
-        w, h = self.image.size
-        scale = min((width - 8) / w, (height - 8) / h)
-        size = (max(1, int(w * scale)), max(1, int(h * scale)))
-        self.photo = ImageTk.PhotoImage(self.image.resize(size, Image.Resampling.BILINEAR))
-        self.canvas.create_image(width // 2, height // 2, image=self.photo)
-
-
-class App(tk.Tk):
-    def __init__(self):
-        super().__init__()
-        self.title("Multimedia Image Lab")
-        self.configure(bg=BG)
-        width = min(1280, self.winfo_screenwidth() - 100)
-        height = min(880, self.winfo_screenheight() - 120)
-        self.geometry(f"{width}x{height}")
-        self.minsize(900, 560)
-
-        self.original = None
-        self.result = None
-        self.stages = None
-        self.stage_index = 0
-
-        self.op_var = tk.StringVar(value=list(OPERATIONS)[0])
-        self.threshold_var = tk.IntVar(value=127)
-        self.width_var = tk.StringVar(value="300")
-        self.height_var = tk.StringVar(value="300")
-        self.angle_var = tk.StringVar(value="90 clockwise")
-        self.bits_var = tk.StringVar(value="4")
-
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        self.build_header()
-        self.build_body()
-        self.build_status()
-        self.on_operation_change()
-
-    def build_header(self):
-        header = tk.Frame(self, bg=HEADER)
-        header.grid(row=0, column=0, sticky="ew")
-        tk.Label(header, text="◆", font=(FONT, 18), fg=ACCENT, bg=HEADER).pack(
-            side="left", padx=(20, 8), pady=12)
-        tk.Label(header, text="Multimedia Image Lab", font=(FONT, 15, "bold"),
-                 fg=TEXT, bg=HEADER).pack(side="left")
-
-    def build_body(self):
-        body = tk.Frame(self, bg=BG)
-        body.grid(row=1, column=0, sticky="nsew")
-        body.columnconfigure(1, weight=1)
-        body.rowconfigure(0, weight=1)
-
-        self.side = tk.Frame(body, bg=BG, width=310)
-        self.side.grid(row=0, column=0, sticky="ns", padx=(16, 8), pady=16)
-        self.side.pack_propagate(False)
-
-        bottom = tk.Frame(self.side, bg=BG)
-        bottom.pack(side="bottom", fill="x")
-
-        self.options_card, self.options_body = make_card(bottom, "Options")
-        self.build_options()
-
-        self.buttons = tk.Frame(bottom, bg=BG)
-        self.buttons.pack(fill="x", pady=(10, 0))
-        FlatButton(self.buttons, "Convert   ▶", self.convert).pack(fill="x", pady=(0, 8))
-        self.save_button = FlatButton(self.buttons, "Save Result", self.save_result, primary=False)
-        self.save_button.pack(fill="x")
-        self.save_button.set_enabled(False)
-
-        area = tk.Frame(self.side, bg=BG)
-        area.pack(side="top", fill="both", expand=True, pady=(0, 10))
-        self.scroll_canvas = tk.Canvas(area, bg=BG, width=1, highlightthickness=0, yscrollincrement=20)
-        self.scroll_canvas.pack(side="left", fill="both", expand=True)
-        inner = tk.Frame(self.scroll_canvas, bg=BG)
-        self.inner_window = self.scroll_canvas.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", self.update_scroll)
-        self.scroll_canvas.bind("<Configure>", self.update_scroll)
-        self.bind_all("<MouseWheel>", self.on_wheel)
-
-        card, content = make_card(inner, "Image")
-        card.pack(fill="x", pady=(0, 10))
-        FlatButton(content, "Upload Image", self.upload_image, primary=False).pack(fill="x")
-        self.file_label = tk.Label(content, text="No image loaded", font=(FONT, 9), fg=MUTED,
-                                   bg=CARD, anchor="w", wraplength=250)
-        self.file_label.pack(fill="x", pady=(8, 0))
-
-        self.conversion_card, content = make_card(inner, "Conversion")
-        self.conversion_card.pack(fill="x")
-        for index, (title, names) in enumerate(SESSIONS):
-            tk.Label(content, text=title, font=(FONT, 8, "bold"), fg=ACCENT, bg=CARD,
-                     anchor="w").pack(fill="x", pady=(0 if index == 0 else 8, 2))
-            items = [(name, name) for name in names]
-            ChoiceList(content, items, self.op_var, self.on_operation_change).pack(fill="x")
-
-        main = tk.Frame(body, bg=BG)
-        main.grid(row=0, column=1, sticky="nsew", padx=(8, 16), pady=16)
-        main.columnconfigure((0, 1), weight=1, uniform="images")
-        main.rowconfigure(0, weight=1)
-
-        self.original_panel = ImagePanel(main, "Original", "Upload an image to start")
-        self.result_panel = ImagePanel(main, "Result", "The result appears here")
-        self.original_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        self.result_panel.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-
-    def update_scroll(self, event=None):
-        canvas = self.scroll_canvas
-        canvas.itemconfigure(self.inner_window, width=canvas.winfo_width())
-        bbox = canvas.bbox("all")
-        canvas.configure(scrollregion=bbox)
-        if bbox[3] <= canvas.winfo_height():
-            canvas.yview_moveto(0)
-
-    def on_wheel(self, event):
-        widget = self.winfo_containing(event.x_root, event.y_root)
-        while widget is not None and widget is not self.side:
-            widget = widget.master
-        canvas = self.scroll_canvas
-        if widget is self.side and canvas.bbox("all")[3] > canvas.winfo_height():
-            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
-
-    def build_options(self):
-        self.threshold_frame = tk.Frame(self.options_body, bg=CARD)
-        row = tk.Frame(self.threshold_frame, bg=CARD)
-        row.pack(fill="x")
-        tk.Label(row, text="Threshold", font=(FONT, 10), fg=TEXT, bg=CARD).pack(side="left")
-        self.threshold_label = tk.Label(row, text="127", font=(FONT, 11, "bold"),
-                                        fg=ACCENT, bg=CARD)
-        self.threshold_label.pack(side="right")
-        tk.Scale(self.threshold_frame, from_=0, to=255, orient="horizontal",
-                 variable=self.threshold_var, showvalue=False,
-                 command=lambda v: self.threshold_label.configure(text=str(int(float(v)))),
-                 bg=CARD, troughcolor=FIELD, activebackground=ACCENT, highlightthickness=0,
-                 bd=0, sliderlength=20, width=14).pack(fill="x", pady=(4, 0))
-
-        self.size_frame = tk.Frame(self.options_body, bg=CARD)
-        for column, (text, variable) in enumerate((("Width", self.width_var),
-                                                   ("Height", self.height_var))):
-            cell = tk.Frame(self.size_frame, bg=CARD)
-            cell.grid(row=0, column=column, sticky="w", padx=(0, 12))
-            tk.Label(cell, text=text, font=(FONT, 9), fg=MUTED, bg=CARD).pack(anchor="w")
-            tk.Entry(cell, textvariable=variable, width=7, justify="center", relief="flat",
-                     font=(FONT, 11), bg=FIELD, fg=TEXT, insertbackground=TEXT,
-                     highlightthickness=1, highlightbackground=BORDER,
-                     highlightcolor=ACCENT).pack(anchor="w", ipady=4)
-
-        self.angle_frame = tk.Frame(self.options_body, bg=CARD)
-        tk.Label(self.angle_frame, text="Angle", font=(FONT, 9), fg=MUTED,
-                 bg=CARD).pack(anchor="w", pady=(0, 4))
-        angles = [("90° CW", "90 clockwise"), ("180°", "180"), ("90° CCW", "90 counter-clockwise")]
-        ChoiceList(self.angle_frame, angles, self.angle_var, horizontal=True).pack(anchor="w")
-
-        self.bits_frame = tk.Frame(self.options_body, bg=CARD)
-        tk.Label(self.bits_frame, text="Bits per channel", font=(FONT, 9), fg=MUTED,
-                 bg=CARD).pack(anchor="w", pady=(0, 4))
-        bits = [(str(n), str(n)) for n in (1, 2, 3, 4, 5)]
-        ChoiceList(self.bits_frame, bits, self.bits_var, horizontal=True).pack(anchor="w")
-
-        self.stage_frame = tk.Frame(self.options_body, bg=CARD)
-        self.stage_title = tk.Label(self.stage_frame, text="Stages", font=(FONT, 10, "bold"),
-                                    fg=ACCENT, bg=CARD, anchor="w")
-        self.stage_title.pack(fill="x")
-        self.stage_text = tk.Label(self.stage_frame, text="", font=(FONT, 9), fg=TEXT, bg=CARD,
-                                   anchor="w", justify="left", wraplength=250)
-        self.stage_text.pack(fill="x", pady=(2, 8))
-        row = tk.Frame(self.stage_frame, bg=CARD)
-        row.pack(fill="x")
-        row.columnconfigure((0, 1), weight=1, uniform="stage")
-        self.prev_button = FlatButton(row, "◀  Previous", lambda: self.change_stage(-1), primary=False)
-        self.next_button = FlatButton(row, "Next  ▶", lambda: self.change_stage(1))
-        self.prev_button.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.next_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self.refresh_stage_controls()
-
-    def build_status(self):
-        bar = tk.Frame(self, bg=HEADER)
-        bar.grid(row=2, column=0, sticky="ew")
-        self.dot = tk.Label(bar, text="●", font=(FONT, 9), fg=OK, bg=HEADER)
-        self.dot.pack(side="left", padx=(16, 6), pady=6)
-        self.status = tk.Label(bar, text="Ready", font=(FONT, 9), fg=TEXT, bg=HEADER, anchor="w")
-        self.status.pack(side="left", fill="x", expand=True)
-
-    def set_status(self, text, error=False):
-        self.dot.configure(fg=ERR if error else OK)
-        self.status.configure(text=text)
-
-    def on_operation_change(self):
-        for frame in (self.threshold_frame, self.size_frame, self.angle_frame, self.bits_frame,
-                      self.stage_frame):
-            frame.pack_forget()
-        func = OPERATIONS[self.op_var.get()]
-        frame = {to_binary: self.threshold_frame, resize_image: self.size_frame,
-                 rotate_image: self.angle_frame, quantize_image: self.bits_frame,
-                 to_cmyk: self.stage_frame}.get(func)
-        if frame is None:
-            self.options_card.pack_forget()
-        else:
-            self.options_card.pack(fill="x", before=self.buttons)
-            frame.pack(fill="x")
+        self._add_section_header("SESSION 7 • QUANTIZATION")
+        self._add_op_button("Quantization", "quantization")
 
     def upload_image(self):
-        path = filedialog.askopenfilename(
-            title="Choose an image",
-            filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff *.webp")])
-        if not path:
+        file_path = filedialog.askopenfilename(
+            title="Select an Image",
+            filetypes=[
+                ("Image Files", "*.jpg *.jpeg *.png *.bmp *.webp"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if not file_path:
             return
+
+        data = np.fromfile(file_path, dtype=np.uint8)
+        bgr = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        if bgr is None:
+            messagebox.showerror("Error", "Error: image not found! Check the path.")
+            return
+
+        self.image_path = file_path
+        self.original_bgr = bgr
+        self.original_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        self.last_result_arr = None
+        self.path_label.config(text=os.path.basename(file_path))
+
+        h, w, _ = self.original_rgb.shape
+        self.dims_label.config(text=f"Resolution: {w} × {h} px")
+        self._render_to_label(self.original_rgb, self.orig_preview_label, max_w=390, max_h=540)
+        self.orig_title_label.config(text=f"Original Image ({w}×{h})")
+
+        self.image_preview_label.config(
+            image="",
+            text="Choose an operation and click Convert.",
+        )
+        self.image_preview_label.image = None
+        self.result_title.config(text="Processed Result")
+        self.output_meta_label.config(text="")
+        self.download_btn.config(state=tk.DISABLED)
+        self._set_status(f"Loaded image: {file_path}")
+
+        if self.current_op:
+            self.select_operation(self.current_op)
+
+    def _clear_controls(self):
+        for widget in self.controls_body.winfo_children():
+            widget.destroy()
+        self.param_vars.clear()
+
+    def _add_entry(self, label_text, key, default_val):
+        tk.Label(
+            self.controls_body,
+            text=label_text,
+            bg="#111827",
+            fg="#e2e8f0",
+            font=("Segoe UI", 9),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(6, 2))
+
+        var = tk.StringVar(value=str(default_val))
+        entry = tk.Entry(
+            self.controls_body,
+            textvariable=var,
+            bg="#090d16",
+            fg="#f8fafc",
+            insertbackground="#f8fafc",
+            relief=tk.FLAT,
+            font=("Segoe UI", 9),
+        )
+        entry.pack(fill=tk.X, ipady=5)
+        self.param_vars[key] = var
+
+    def _add_scale(self, label_text, key, from_, to_, resolution, default_val):
+        tk.Label(
+            self.controls_body,
+            text=label_text,
+            bg="#111827",
+            fg="#e2e8f0",
+            font=("Segoe UI", 9),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(6, 0))
+
+        var = tk.DoubleVar(value=float(default_val))
+        scale = tk.Scale(
+            self.controls_body,
+            variable=var,
+            from_=from_,
+            to=to_,
+            resolution=resolution,
+            orient=tk.HORIZONTAL,
+            bg="#111827",
+            fg="#f8fafc",
+            highlightthickness=0,
+            troughcolor="#090d16",
+            activebackground="#2563eb",
+        )
+        scale.pack(fill=tk.X)
+        self.param_vars[key] = var
+
+    def _add_radio(self, label_text, key, options, default_val):
+        tk.Label(
+            self.controls_body,
+            text=label_text,
+            bg="#111827",
+            fg="#e2e8f0",
+            font=("Segoe UI", 9),
+            anchor="w",
+        ).pack(fill=tk.X, pady=(6, 2))
+
+        var = tk.StringVar(value=default_val)
+        for text, val in options:
+            tk.Radiobutton(
+                self.controls_body,
+                text=text,
+                variable=var,
+                value=val,
+                bg="#111827",
+                fg="#cbd5e1",
+                selectcolor="#090d16",
+                activebackground="#111827",
+                activeforeground="#ffffff",
+                font=("Segoe UI", 9),
+                anchor="w",
+            ).pack(fill=tk.X, pady=1)
+        self.param_vars[key] = var
+
+    def select_operation(self, op_key):
+        self.current_op = op_key
+        self._highlight_op_button(op_key)
+        self._clear_controls()
+        self.convert_btn.config(state=tk.NORMAL)
+
+        _, op_label = self.op_buttons.get(op_key, (None, op_key))
+        self.selected_op_banner.config(text=op_label.strip())
+
+        h, w = (
+            (self.original_rgb.shape[0], self.original_rgb.shape[1])
+            if self.original_rgb is not None
+            else (400, 400)
+        )
+
+        if op_key == "grayscale":
+            self._add_radio(
+                "Grayscale Method:",
+                "method",
+                [("Weighted (OpenCV RGB2GRAY)", "weighted"), ("Average (R+G+B)/3", "average")],
+                "weighted",
+            )
+        elif op_key == "binary":
+            self._add_scale("Threshold Value:", "thresh", 0, 255, 1, 128)
+            self._add_entry("Max Value (White):", "max_val", 255)
+        elif op_key == "resize":
+            self._add_entry("Width (px):", "width", max(1, w // 2))
+            self._add_entry("Height (px):", "height", max(1, h // 2))
+        elif op_key == "rotate":
+            self._add_radio(
+                "Rotation Angle:",
+                "angle",
+                [("90° Counter-Clockwise", "90_ccw"), ("90° Clockwise", "90_cw"), ("180°", "180")],
+                "90_ccw",
+            )
+        elif op_key == "crop":
+            tk.Label(
+                self.controls_body,
+                text=f"Bounds: X [0..{w}], Y [0..{h}]",
+                bg="#111827",
+                fg="#38bdf8",
+                font=("Segoe UI", 8),
+                anchor="w",
+            ).pack(fill=tk.X, pady=(2, 4))
+            self._add_entry("X Start (x1):", "x1", min(50, max(0, w // 4)))
+            self._add_entry("X End (x2):", "x2", min(w, max(10, w // 2)))
+            self._add_entry("Y Start (y1):", "y1", min(50, max(0, h // 4)))
+            self._add_entry("Y End (y2):", "y2", min(h, max(10, h // 2)))
+        elif op_key == "histogram":
+            tk.Label(
+                self.controls_body,
+                text="Plots Red, Green, and Blue pixel distribution. Click Convert to open chart.",
+                bg="#111827",
+                fg="#cbd5e1",
+                font=("Segoe UI", 9),
+                wraplength=270,
+                justify="left",
+            ).pack(anchor="w", pady=4)
+        elif op_key in ("rgb_to_cmy", "rgb_to_cmyk", "bgr_to_hsv"):
+            tk.Label(
+                self.controls_body,
+                text="Ready to convert color space. Click Convert to apply.",
+                bg="#111827",
+                fg="#cbd5e1",
+                font=("Segoe UI", 9),
+                wraplength=270,
+                justify="left",
+            ).pack(anchor="w", pady=4)
+        elif op_key == "quantization":
+            self._add_scale("Bits per Channel:", "bits", 1, 8, 1, 3)
+
+    def _check_loaded(self):
+        if self.image_path is None or self.original_bgr is None:
+            messagebox.showwarning("Warning", "Please upload an image first.")
+            return False
+        return True
+
+    def apply_conversion(self):
+        if not self._check_loaded() or not self.current_op:
+            return
+
         try:
-            img = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-        except Exception as error:
-            messagebox.showerror("Cannot open image", str(error))
-            return
-        self.original = img
-        self.result = None
-        self.stages = None
-        self.refresh_stage_controls()
-        self.original_panel.show(img)
-        self.original_panel.info_label.configure(text=f"{img.width} × {img.height} px")
-        self.result_panel.show(None)
-        self.result_panel.title_label.configure(text="Result")
-        self.result_panel.info_label.configure(text="")
-        self.save_button.set_enabled(False)
-        self.file_label.configure(text=path.replace("\\", "/").split("/")[-1], fg=TEXT)
-        self.set_status("Image loaded")
+            op = self.current_op
+            if op == "grayscale":
+                method = self.param_vars["method"].get()
+                res = session4.to_grayscale(self.image_path, method=method, show_plot=False)
+                self.display_array(res, title=f"Grayscale ({method})")
 
-    def get_options(self, func):
-        if func is to_binary:
-            return {"threshold": self.threshold_var.get()}
-        if func is resize_image:
-            try:
-                width, height = int(self.width_var.get()), int(self.height_var.get())
-            except ValueError:
-                raise ValueError("Width and Height must be whole numbers")
-            if width < 1 or height < 1:
-                raise ValueError("Width and Height must be greater than 0")
-            return {"width": width, "height": height}
-        if func is rotate_image:
-            return {"angle": self.angle_var.get()}
-        if func is quantize_image:
-            return {"bits": int(self.bits_var.get())}
-        return {}
+            elif op == "binary":
+                thresh = int(float(self.param_vars["thresh"].get()))
+                max_val = int(float(self.param_vars["max_val"].get()))
+                res = session4.to_binary(self.image_path, thresh=thresh, max_val=max_val, show_plot=False)
+                self.display_array(res, title=f"Binary (thresh={thresh})")
 
-    def convert(self):
-        if self.original is None:
-            self.set_status("Upload an image first", error=True)
+            elif op == "resize":
+                width = int(float(self.param_vars["width"].get()))
+                height = int(float(self.param_vars["height"].get()))
+                res = session4.resize_image(self.image_path, width=width, height=height, show_plot=False)
+                self.display_array(res, title=f"Resize ({width}×{height})")
+
+            elif op == "rotate":
+                angle = self.param_vars["angle"].get()
+                res = session4.rotate_image(self.image_path, angle=angle, show_plot=False)
+                self.display_array(res, title=f"Rotate ({angle})")
+
+            elif op == "crop":
+                x1 = int(float(self.param_vars["x1"].get()))
+                x2 = int(float(self.param_vars["x2"].get()))
+                y1 = int(float(self.param_vars["y1"].get()))
+                y2 = int(float(self.param_vars["y2"].get()))
+                res = session4.crop_image(self.image_path, y1=y1, y2=y2, x1=x1, x2=x2, show_plot=False)
+                if res is None or res.size == 0:
+                    messagebox.showwarning("Notice", "Invalid crop range or empty region.")
+                    return
+                self.display_array(res, title=f"Crop X[{x1}:{x2}], Y[{y1}:{y2}]")
+
+            elif op == "histogram":
+                self._set_status("Displaying RGB Histogram...")
+                session5.show_histogram(self.image_path, show_plot=True)
+                self.result_title.config(text="RGB Histogram")
+                self.output_meta_label.config(text="Matplotlib Window")
+                self._set_status("RGB Histogram displayed")
+
+            elif op == "rgb_to_cmy":
+                res = session6.rgb_to_cmy(self.image_path, show_plot=False)
+                self.display_array(res, title="RGB → CMY")
+
+            elif op == "rgb_to_cmyk":
+                res = session6.rgb_to_cmyk(self.image_path, show_plot=False)
+                self.display_array(res, title="RGB → CMYK")
+
+            elif op == "bgr_to_hsv":
+                res = session6.bgr_to_hsv(self.image_path, show_plot=False)
+                self.display_array(res, title="BGR → HSV")
+
+            elif op == "quantization":
+                bits = int(float(self.param_vars["bits"].get()))
+                res = session7.quantize_single_bits(self.image_path, bits=bits, show_plot=False)
+                self.display_array(res, title=f"Quantization ({bits}-bit)")
+
+        except ValueError:
+            messagebox.showerror("Input Error", "Please enter valid numbers in all parameter fields.")
+        except Exception as e:
+            messagebox.showerror("Execution Error", f"Something went wrong:\n{e}")
+
+    def _normalize_to_uint8(self, arr):
+        if arr.dtype == np.uint8:
+            return arr
+        arr_min, arr_max = float(arr.min()), float(arr.max())
+        if arr_max <= 1.0 and arr_min >= 0.0:
+            return np.round(arr * 255.0).astype(np.uint8)
+        if arr_max > arr_min:
+            return np.round((arr - arr_min) / (arr_max - arr_min) * 255.0).astype(np.uint8)
+        return np.zeros_like(arr, dtype=np.uint8)
+
+    def _to_pil_image(self, arr_disp):
+        if arr_disp.ndim == 2:
+            return Image.fromarray(arr_disp, mode="L")
+        if arr_disp.shape[2] == 4:
+            return Image.fromarray(arr_disp, mode="RGBA").convert("RGB")
+        return Image.fromarray(arr_disp, mode="RGB")
+
+    def _render_to_label(self, arr_disp, label_widget, max_w=390, max_h=540):
+        pil_img = self._to_pil_image(arr_disp)
+        w, h = pil_img.size
+        scale = min(max_w / max(w, 1), max_h / max(h, 1), 1.0)
+        new_w, new_h = max(1, int(w * scale)), max(1, int(h * scale))
+        pil_resized = pil_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+        tk_img = ImageTk.PhotoImage(pil_resized)
+        label_widget.config(image=tk_img, text="")
+        label_widget.image = tk_img
+        return pil_img
+
+    def display_array(self, arr, title="Result", can_download=True):
+        if arr is None:
             return
-        name = self.op_var.get()
-        func = OPERATIONS[name]
+
+        arr_disp = self._normalize_to_uint8(arr)
+        self.last_result_arr = arr_disp
+        self.last_result_title = title
+        self.result_title.config(text=title)
+
+        pil_img = self._render_to_label(arr_disp, self.image_preview_label, max_w=390, max_h=540)
+        w, h = pil_img.size
+        self.output_meta_label.config(text=f"Output: {w} × {h} px • {pil_img.mode}")
+
+        self.download_btn.config(state=tk.NORMAL if can_download else tk.DISABLED)
+        self._set_status(f"Applied: {title}")
+
+    def download_result(self):
+        if self.last_result_arr is None:
+            messagebox.showwarning("Warning", "No processed image available to download.")
+            return
+
+        safe_name = "".join(
+            ch if ch.isalnum() or ch in ("_", "-") else "_"
+            for ch in self.last_result_title.lower()
+        ).strip("_") or "result"
+
+        save_path = filedialog.asksaveasfilename(
+            title="Save Output Image",
+            initialfile=f"{safe_name}.png",
+            defaultextension=".png",
+            filetypes=[
+                ("PNG Image", "*.png"),
+                ("JPEG Image", "*.jpg *.jpeg"),
+                ("BMP Image", "*.bmp"),
+                ("WEBP Image", "*.webp"),
+            ],
+        )
+        if not save_path:
+            return
+
         try:
-            result = func(self.original, **self.get_options(func))
-        except Exception as error:
-            self.set_status(str(error), error=True)
-            return
-        self.result = result
-        self.stages = None
-        self.result_panel.title_label.configure(text=f"Result: {name}")
-        if result.mode == "CMYK":
-            self.stages = cmyk_stages(self.original, result)
-            self.stage_index = 0
-            self.show_stage()
-        else:
-            self.result_panel.show(result)
-            self.result_panel.info_label.configure(text=f"{result.width} × {result.height} px")
-            self.refresh_stage_controls()
-        self.save_button.set_enabled(True)
-        self.set_status(f"Done: {name}")
+            pil_img = self._to_pil_image(self.last_result_arr)
+            ext = os.path.splitext(save_path)[1].lower()
+            if ext in (".jpg", ".jpeg") and pil_img.mode != "RGB":
+                pil_img = pil_img.convert("RGB")
 
-    def show_stage(self):
-        image = self.stages[self.stage_index][1]
-        self.result_panel.show(image)
-        self.result_panel.info_label.configure(
-            text=f"Stage {self.stage_index + 1} / {len(self.stages)}")
-        self.refresh_stage_controls()
-
-    def refresh_stage_controls(self):
-        if self.stages is None:
-            self.stage_title.configure(text="Stages")
-            self.stage_text.configure(text="Press Convert, then use Next to go through the stages.")
-            self.prev_button.set_enabled(False)
-            self.next_button.set_enabled(False)
-            return
-        self.stage_title.configure(text=f"Stage {self.stage_index + 1} of {len(self.stages)}")
-        self.stage_text.configure(text=self.stages[self.stage_index][0])
-        self.prev_button.set_enabled(self.stage_index > 0)
-        self.next_button.set_enabled(self.stage_index < len(self.stages) - 1)
-
-    def change_stage(self, step):
-        if self.stages is None:
-            return
-        self.stage_index = min(max(self.stage_index + step, 0), len(self.stages) - 1)
-        self.show_stage()
-
-    def save_result(self):
-        if self.result is None:
-            return
-        if self.result.mode == "CMYK":
-            types = [("TIFF", "*.tif *.tiff"), ("JPEG", "*.jpg *.jpeg")]
-            extension = ".tif"
-        else:
-            types = [("PNG", "*.png"), ("JPEG", "*.jpg *.jpeg"), ("BMP", "*.bmp")]
-            extension = ".png"
-        path = filedialog.asksaveasfilename(title="Save result", defaultextension=extension,
-                                            filetypes=types)
-        if not path:
-            return
-        try:
-            self.result.save(path)
-        except Exception as error:
-            messagebox.showerror("Save failed", str(error))
-            return
-        self.set_status(f"Saved: {path}")
+            pil_img.save(save_path)
+            self._set_status(f"Saved image to: {save_path}")
+            messagebox.showinfo("Saved", f"Image saved successfully:\n{save_path}")
+        except Exception as e:
+            messagebox.showerror("Save Error", f"Could not save image:\n{e}")
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    root = tk.Tk()
+    app = ImageProcessingGUI(root)
+    root.mainloop()
